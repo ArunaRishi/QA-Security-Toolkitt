@@ -1,4 +1,4 @@
-# 🛡️ QA & Security Toolkit — E-Perpus
+# 🛡️ QA & Security Toolkit
 
 Toolkit ini adalah **pipeline pemeriksaan otomatis** yang berjalan di GitHub Actions. Setiap kali kode dikirim ke GitHub, tiga "petugas pemeriksa" bekerja bersamaan untuk memastikan kode aman dan aplikasi berfungsi, **sebelum** perubahan sampai ke pengguna.
 
@@ -35,8 +35,8 @@ Hasil akhirnya hanya dua: **✅ centang hijau** (aman) atau **❌ silang merah**
 Semua file berada di **root** repositori, sejajar dengan `package.json` dan `next.config.ts`:
 
 ```
-E-Perpus/
-├── .github/
+Github
+├──-.github/
 │   ├── workflows/
 │   │   └── qa-security.yml      ← "resep" pipeline: kapan & apa yang dijalankan
 │   └── dependabot.yml           ← robot pengusul pembaruan versi paket & action
@@ -128,7 +128,7 @@ Untuk **setiap baris** tabel di bawah, ulangi langkah ini:
 
 ```bash
 # 1. Masuk ke folder proyek dan ambil perubahan terbaru
-cd path/ke/E-Perpus
+cd path/ke/Project
 git pull
 
 # 2. Ekstrak zip langsung ke folder proyek
