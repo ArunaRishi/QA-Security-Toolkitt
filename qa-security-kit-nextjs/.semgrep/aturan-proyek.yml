@@ -1,0 +1,86 @@
+# Aturan Semgrep khusus proyek Next.js (App Router).
+# Melengkapi ruleset publik (p/javascript, p/react, dst.) di workflow.
+
+rules:
+  - id: next-public-env-rahasia
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Variabel `process.env.$VAR` berawalan NEXT_PUBLIC_ ikut dibundel ke
+      JavaScript yang diunduh browser, jadi siapa pun bisa membacanya. Nama
+      yang mengandung SECRET, SERVICE, PRIVATE, atau PASSWORD menandakan
+      rahasia server. Hapus awalan NEXT_PUBLIC_ dan pakai hanya di kode server
+      (Route Handler, Server Action, Server Component).
+    patterns:
+      - pattern: process.env.$VAR
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^NEXT_PUBLIC_.*(SECRET|SERVICE|PRIVATE|PASSWORD|TOKEN).*
+
+  - id: env-server-di-client-component
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      `process.env.$VAR` dipakai di Client Component ("use client"). Variabel
+      tanpa awalan NEXT_PUBLIC_ bernilai undefined di browser, dan kalau
+      memang berisi rahasia, tempatnya bukan di sini. Pindahkan ke kode server.
+    patterns:
+      - pattern-inside: |
+          "use client";
+          ...
+      - pattern: process.env.$VAR
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ^(?!NEXT_PUBLIC_|NODE_ENV$).*
+
+  - id: service-role-di-client-component
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Rujukan ke service_role ditemukan di Client Component ("use client").
+      Kunci ini melewati seluruh pembatasan akses database dan tidak boleh
+      sampai ke browser. Pakai hanya di kode server.
+    patterns:
+      - pattern-inside: |
+          "use client";
+          ...
+      - pattern-regex: (?i)service[_-]?role
+
+  - id: react-html-tanpa-sanitasi
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      dangerouslySetInnerHTML tanpa DOMPurify.sanitize() membuka celah XSS,
+      terutama jika teks berasal dari database atau input pengguna.
+    patterns:
+      - pattern: |
+          <$EL dangerouslySetInnerHTML={{__html: $HTML}} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(...)}} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{__html: "..."}} />
+
+  - id: data-sensitif-di-localstorage
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Menyimpan token/kunci/password di localStorage atau sessionStorage
+      membuatnya bisa dicuri lewat XSS. Gunakan cookie httpOnly yang diatur
+      dari sisi server.
+    patterns:
+      - pattern-either:
+          - pattern: localStorage.setItem($KEY, ...)
+          - pattern: sessionStorage.setItem($KEY, ...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(token|password|passwd|secret|apikey|api_key|credential).*
+
+  - id: eval-atau-function-dinamis
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval() / new Function() mengeksekusi string sebagai kode dan sangat
+      rawan disalahgunakan. Gunakan JSON.parse atau logika eksplisit.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
