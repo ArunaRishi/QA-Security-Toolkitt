@@ -1,0 +1,140 @@
+# Aturan Semgrep khusus proyek PHP + Laravel.
+# Melengkapi ruleset publik (p/php, p/secrets, dst.) di workflow.
+
+rules:
+  - id: sql-mentah-dengan-variabel
+    languages: [php]
+    severity: ERROR
+    message: >-
+      Query SQL mentah disusun dari variabel. Kalau variabel itu berasal dari
+      input pengguna, ini celah SQL Injection. Pakai parameter binding:
+      DB::select('... WHERE id = ?', [$id]) atau ->whereRaw('kolom = ?', [$nilai]),
+      atau lebih baik lagi Query Builder / Eloquent biasa.
+    patterns:
+      - pattern-either:
+          - pattern: DB::raw($Q)
+          - pattern: DB::select($Q, ...)
+          - pattern: DB::insert($Q, ...)
+          - pattern: DB::update($Q, ...)
+          - pattern: DB::delete($Q, ...)
+          - pattern: DB::statement($Q, ...)
+          - pattern: DB::unprepared($Q)
+          - pattern: $B->whereRaw($Q, ...)
+          - pattern: $B->orWhereRaw($Q, ...)
+          - pattern: $B->havingRaw($Q, ...)
+          - pattern: $B->orderByRaw($Q, ...)
+          - pattern: $B->selectRaw($Q, ...)
+          - pattern: $B->groupByRaw($Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          patterns:
+            # String biasa tanpa variabel di dalamnya dianggap aman
+            - pattern-not: |
+                '...'
+            - pattern-not: |
+                "..."
+
+  - id: blade-output-tanpa-escape
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      {!! ... !!} menampilkan HTML apa adanya tanpa di-escape. Kalau isinya
+      berasal dari input pengguna atau database, ini celah XSS. Pakai {{ ... }}
+      atau bersihkan dulu (mis. dengan paket mews/purifier).
+    pattern-regex: \{!!\s*\$
+    paths:
+      include:
+        - "*.blade.php"
+
+  - id: mass-assignment-tanpa-batas
+    languages: [php]
+    severity: WARNING
+    message: >-
+      `$guarded = []` membuat SEMUA kolom bisa diisi lewat create()/update()
+      dari input request, termasuk kolom sensitif seperti is_admin atau role.
+      Pakai `$fillable` yang menyebut kolom yang boleh diisi saja.
+    pattern-regex: protected\s+\$guarded\s*=\s*(\[\s*\]|array\(\s*\))\s*;
+
+  - id: request-all-ke-model
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Seluruh input request dimasukkan langsung ke model. Pengguna bisa
+      menyisipkan kolom tambahan (mis. role=admin). Pakai $request->validated()
+      atau $request->only([...]).
+    pattern-either:
+      - pattern: $M::create($REQ->all())
+      - pattern: $X->update($REQ->all())
+      - pattern: $X->fill($REQ->all())
+      - pattern: $M::create(request()->all())
+      - pattern: $X->update(request()->all())
+
+  - id: eksekusi-perintah-sistem
+    languages: [php]
+    severity: ERROR
+    message: >-
+      Fungsi ini menjalankan perintah sistem operasi atau kode PHP dari string.
+      Kalau argumennya bisa dipengaruhi pengguna, penyerang bisa mengambil alih
+      server. Hindari, atau gunakan Symfony Process dengan argumen terpisah.
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X, ...)
+          - pattern: shell_exec($X)
+          - pattern: system($X, ...)
+          - pattern: passthru($X, ...)
+          - pattern: proc_open($X, ...)
+          - pattern: popen($X, ...)
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: |
+                '...'
+            - pattern-not: |
+                "..."
+
+  - id: unserialize-data-tidak-tepercaya
+    languages: [php]
+    severity: ERROR
+    message: >-
+      unserialize() pada data dari pengguna bisa dimanfaatkan untuk
+      menjalankan kode (PHP Object Injection). Pakai json_decode().
+    pattern-either:
+      - pattern: unserialize($_GET[...], ...)
+      - pattern: unserialize($_POST[...], ...)
+      - pattern: unserialize($_COOKIE[...], ...)
+      - pattern: unserialize($_REQUEST[...], ...)
+      - pattern: unserialize($REQ->input(...), ...)
+      - pattern: unserialize($REQ->get(...), ...)
+      - pattern: unserialize(request(...), ...)
+
+  - id: env-di-luar-folder-config
+    languages: [php]
+    severity: WARNING
+    message: >-
+      env() dipanggil di luar folder config/. Setelah `php artisan config:cache`
+      (praktik standar di produksi), env() di luar config mengembalikan null.
+      Daftarkan nilainya di file config/*.php lalu baca dengan config('...').
+    pattern: env(...)
+    paths:
+      exclude:
+        - "config/"
+        - "tests/"
+        - "database/"
+        - "bootstrap/"
+
+  - id: debug-tertinggal
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Fungsi debug tertinggal di kode. dd()/dump()/var_dump()/print_r() bisa
+      menampilkan data internal (termasuk password atau token) ke pengguna.
+    pattern-either:
+      - pattern: dd(...)
+      - pattern: dump(...)
+      - pattern: var_dump(...)
+      - pattern: ray(...)
+      - pattern: print_r($X)
+    paths:
+      exclude:
+        - "tests/"
