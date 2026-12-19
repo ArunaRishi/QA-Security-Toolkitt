@@ -1,0 +1,276 @@
+# =============================================================================
+#  QA & Security Pipeline — proyek Next.js
+#  Semgrep (SAST)  ·  Trivy (dependensi, secret, misconfig, image)
+#  Build + unit test  ·  Selenium (E2E di browser Chrome headless)
+# =============================================================================
+#  Catatan keamanan:
+#  - Semua action dipatok ke commit SHA (bukan tag) karena tag bisa dipindah
+#    penyerang — pelajaran dari insiden trivy-action, Maret 2026.
+#  - Trivy dipasang langsung dari rilis resmi dengan versi tetap + verifikasi
+#    SHA-256, tanpa memakai aquasecurity/trivy-action atau setup-trivy.
+#  - Token GITHUB_TOKEN hanya diberi izin minimum.
+# =============================================================================
+
+name: QA & Security
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Setiap Senin 02:00 WIB — menangkap CVE baru walau kode tidak berubah
+    - cron: "0 19 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PYTHON_VERSION: "3.12"
+  SEMGREP_VERSION: "1.190.0"
+  TRIVY_VERSION: "0.77.0"
+  # SHA-256 dari trivy_0.77.0_Linux-64bit.tar.gz (cocok dengan checksums resmi rilis)
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+  # "true"  = temuan serius menggagalkan pipeline (PR tidak bisa di-merge)
+  # "false" = hanya melapor (cocok untuk masa transisi awal)
+  FAIL_ON_FINDINGS: "true"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. SAST — Semgrep memeriksa kode sumber tanpa menjalankannya
+  # ---------------------------------------------------------------------------
+  semgrep:
+    name: SAST · Semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # untuk mengunggah hasil ke tab Security
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Pasang Semgrep
+        run: pip install --disable-pip-version-check "semgrep==${SEMGREP_VERSION}"
+
+      - name: Pindai kode sumber
+        run: |
+          semgrep scan \
+            --config p/javascript \
+            --config p/typescript \
+            --config p/react \
+            --config p/secrets \
+            --config p/owasp-top-ten \
+            --config .semgrep/ \
+            --metrics off \
+            --sarif --output semgrep.sarif
+
+      - name: Ringkasan & gerbang kualitas
+        if: always()
+        run: |
+          test -f semgrep.sarif || { echo "semgrep.sarif tidak ada"; exit 1; }
+          # Aturan yang rusak (YAML salah, dll.) tidak boleh diam-diam dianggap "aman"
+          CFGERR=$(jq '[.runs[].invocations[]?.toolExecutionNotifications[]? | select(.level=="error")] | length' semgrep.sarif)
+          if [ "$CFGERR" -gt 0 ]; then
+            jq -r '.runs[].invocations[]?.toolExecutionNotifications[]? | select(.level=="error") | .message.text' semgrep.sarif
+            echo "::error::Semgrep gagal memuat sebagian aturan"; exit 1
+          fi
+          # Tingkat keparahan ada di definisi aturan (defaultConfiguration), bukan di tiap temuan
+          jq -c '.runs[] | (.tool.driver.rules // [] | map({(.id): .defaultConfiguration.level}) | add // {}) as $lv
+                 | .results[] | {lvl: (.level // $lv[.ruleId] // "warning"),
+                                 rule: (.ruleId | split(".") | last),
+                                 loc: "\(.locations[0].physicalLocation.artifactLocation.uri):\(.locations[0].physicalLocation.region.startLine)"}' \
+            semgrep.sarif > temuan.jsonl
+          ERR=$(jq -s '[.[] | select(.lvl=="error")]   | length' temuan.jsonl)
+          WARN=$(jq -s '[.[] | select(.lvl=="warning")] | length' temuan.jsonl)
+          {
+            echo "## Semgrep (SAST)"
+            echo "| Tingkat | Jumlah |"
+            echo "|---|---|"
+            echo "| ERROR (gagalkan build) | $ERR |"
+            echo "| WARNING | $WARN |"
+            echo
+            jq -r '"- **\(.lvl | ascii_upcase)** `\(.rule)` — \(.loc)"' temuan.jsonl | head -50
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FAIL_ON_FINDINGS" = "true" ] && [ "$ERR" -gt 0 ]; then
+            echo "::error::Semgrep menemukan $ERR temuan tingkat ERROR"
+            exit 1
+          fi
+
+      - name: Unggah ke tab Security GitHub
+        if: always()
+        # Repo privat tanpa GitHub Advanced Security akan menolak — tidak masalah
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Simpan laporan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laporan-semgrep
+          path: semgrep.sarif
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 2. Trivy — kerentanan dependensi (CVE), secret bocor, salah konfigurasi
+  # ---------------------------------------------------------------------------
+  trivy:
+    name: SCA · Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pasang Trivy (versi tetap + verifikasi checksum)
+        run: |
+          curl -sSfL -o /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -
+          tar -xzf /tmp/trivy.tgz -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: Pindai repositori (dependensi, secret, konfigurasi)
+        run: trivy fs . --config trivy.yaml --format json --output trivy-fs.json
+
+      - name: Ringkasan & gerbang kualitas
+        if: always()
+        run: |
+          test -f trivy-fs.json || { echo "trivy-fs.json tidak ada"; exit 1; }
+          trivy convert --format sarif --output trivy-fs.sarif trivy-fs.json
+          VULN=$(jq '[.Results[]?.Vulnerabilities[]?]        | length' trivy-fs.json)
+          SECRET=$(jq '[.Results[]?.Secrets[]?]              | length' trivy-fs.json)
+          MISCONF=$(jq '[.Results[]?.Misconfigurations[]?]   | length' trivy-fs.json)
+          TOTAL=$((VULN + SECRET + MISCONF))
+          {
+            echo "## Trivy (HIGH & CRITICAL)"
+            echo "| Jenis | Jumlah |"
+            echo "|---|---|"
+            echo "| Kerentanan dependensi | $VULN |"
+            echo "| Secret bocor | $SECRET |"
+            echo "| Salah konfigurasi | $MISCONF |"
+            echo
+            echo '```'
+            trivy convert --format table trivy-fs.json | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FAIL_ON_FINDINGS" = "true" ] && [ "$TOTAL" -gt 0 ]; then
+            echo "::error::Trivy menemukan $TOTAL temuan HIGH/CRITICAL"
+            exit 1
+          fi
+
+      - name: Build & pindai image Docker (jika ada Dockerfile)
+        if: always() && hashFiles('Dockerfile') != ''
+        run: |
+          docker build -t app:ci .
+          EXIT=0; [ "$FAIL_ON_FINDINGS" = "true" ] && EXIT=1
+          trivy image app:ci --config trivy.yaml --scanners vuln,secret --exit-code "$EXIT"
+
+      - name: Unggah ke tab Security GitHub
+        if: always() && hashFiles('trivy-fs.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy
+
+      - name: Simpan laporan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laporan-trivy
+          path: |
+            trivy-fs.json
+            trivy-fs.sarif
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 3. Build, unit test, lalu uji E2E Selenium di Chrome headless
+  # ---------------------------------------------------------------------------
+  build-e2e:
+    name: Build & E2E · Selenium
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BASE_URL: http://localhost:3000
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Variabel lingkungan yang dibutuhkan aplikasi saat build & berjalan.
+      # Salin nama-namanya dari .env.example / .env.local, isi nilainya di
+      # Settings → Secrets and variables → Actions, lalu buka komentarnya.
+      # Pakai database/layanan STAGING atau TEST, jangan produksi.
+      # NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+      # DATABASE_URL: ${{ secrets.DATABASE_URL_TEST }}
+      # AUTH_SECRET: ${{ secrets.AUTH_SECRET_TEST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Pasang dependensi
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Unit test
+        run: npm test --if-present
+
+      - name: Build produksi (next build)
+        run: npm run build
+
+      - name: Jalankan aplikasi hasil build (next start)
+        run: |
+          nohup npx next start -p 3000 > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            # Server dianggap siap begitu merespons (kode status apa pun)
+            curl -s -o /dev/null "$BASE_URL" && { echo "Aplikasi siap"; exit 0; }
+            sleep 1
+          done
+          echo "::error::Aplikasi tidak bisa diakses"; cat server.log; exit 1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: tests/selenium/requirements.txt
+
+      - name: Pasang Selenium & pytest
+        run: pip install --disable-pip-version-check -r tests/selenium/requirements.txt
+
+      - name: Uji E2E (Chrome headless)
+        run: pytest tests/selenium -v --junitxml=tests/selenium/artifacts/junit.xml
+
+      - name: Simpan screenshot & laporan E2E
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laporan-e2e
+          path: |
+            tests/selenium/artifacts/
+            server.log
+          if-no-files-found: ignore
+          retention-days: 14
