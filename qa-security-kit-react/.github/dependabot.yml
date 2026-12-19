@@ -1,0 +1,25 @@
+# Dependabot membuka PR otomatis saat ada versi baru.
+# Untuk GitHub Actions, ia memperbarui SHA yang dipatok beserta komentar versinya.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Tunggu 7 hari sebelum mengusulkan rilis baru — memberi waktu komunitas
+    # menemukan rilis yang disusupi (seperti kasus trivy-action, Maret 2026)
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pip
+    directory: /tests/e2e
+    schedule:
+      interval: monthly
