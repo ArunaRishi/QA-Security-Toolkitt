@@ -1,0 +1,27 @@
+# Konfigurasi Trivy — dipakai oleh workflow lewat `--config trivy.yaml`
+# Dokumentasi: https://trivy.dev/latest/docs/references/configuration/config-file/
+
+# Hanya laporkan temuan serius
+severity:
+  - HIGH
+  - CRITICAL
+
+scan:
+  scanners:
+    - vuln       # CVE pada paket Composer (composer.lock) & npm (package-lock.json)
+    - secret     # API key, token, password yang ter-commit
+    - misconfig  # Dockerfile, docker-compose, Kubernetes, dll.
+  skip-dirs:
+    - vendor
+    - node_modules
+    - storage
+    - bootstrap/cache
+    - public/build
+    - tests/selenium/artifacts
+
+vulnerability:
+  # Abaikan CVE yang belum ada perbaikannya (tidak bisa ditindaklanjuti)
+  ignore-unfixed: true
+
+# Untuk menerima risiko CVE tertentu secara sadar, tulis ID-nya di
+# file .trivyignore (satu per baris, beri komentar alasannya).
