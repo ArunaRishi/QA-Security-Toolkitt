@@ -1,0 +1,68 @@
+# Aturan Semgrep khusus proyek React/Vite + Supabase + IndexedDB.
+# Melengkapi ruleset publik (p/javascript, p/react, dst.) di workflow.
+
+rules:
+  - id: vite-env-rahasia-terekspos
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Variabel `import.meta.env.$VAR` ikut dibundel ke JavaScript yang diunduh
+      browser, jadi siapa pun bisa membacanya. Nama yang mengandung SECRET,
+      SERVICE, PRIVATE, atau PASSWORD menandakan rahasia server. Pindahkan ke
+      backend / Supabase Edge Function.
+    patterns:
+      - pattern: import.meta.env.$VAR
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^VITE_.*(SECRET|SERVICE|PRIVATE|PASSWORD).*
+
+  - id: supabase-service-role-di-frontend
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Rujukan ke service_role Supabase ditemukan di kode frontend. Kunci ini
+      melewati seluruh Row Level Security dan tidak boleh ada di browser.
+      Pakai anon key + RLS, atau pindahkan operasi ke server.
+    pattern-regex: (?i)service[_-]?role
+    paths:
+      include:
+        - "src/"
+
+  - id: react-html-tanpa-sanitasi
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      dangerouslySetInnerHTML tanpa DOMPurify.sanitize() membuka celah XSS,
+      terutama jika teks berasal dari database atau input pengguna.
+    patterns:
+      - pattern: |
+          <$EL dangerouslySetInnerHTML={{__html: $HTML}} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(...)}} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{__html: "..."}} />
+
+  - id: data-sensitif-di-localstorage
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Menyimpan token/kunci/password di localStorage atau sessionStorage
+      membuatnya bisa dicuri lewat XSS. Biarkan supabase-js mengelola sesi,
+      dan jangan simpan kredensial secara manual.
+    patterns:
+      - pattern-either:
+          - pattern: localStorage.setItem($KEY, ...)
+          - pattern: sessionStorage.setItem($KEY, ...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(token|password|passwd|secret|apikey|api_key|credential).*
+
+  - id: eval-atau-function-dinamis
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval() / new Function() mengeksekusi string sebagai kode dan sangat
+      rawan disalahgunakan. Gunakan JSON.parse atau logika eksplisit.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
